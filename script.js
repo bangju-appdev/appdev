@@ -896,6 +896,11 @@
     detailNameEl.textContent = maskNameDisplay(r.nameMasked)
 
     const pastEnded = isReservationEndedPastNow(r)
+    // 상세조회 버튼: 기능·리스너는 유지, 일시적으로 비표시
+    if (detailBtnView) {
+      detailBtnView.hidden = true
+      detailBtnView.style.display = 'none'
+    }
     if (detailBtnDelete) {
       detailBtnDelete.hidden = pastEnded
       detailBtnDelete.style.display = pastEnded ? 'none' : ''
@@ -907,6 +912,11 @@
     const modalDetail = detailOverlay.querySelector('.modal--detail')
     if (modalDetail) {
       modalDetail.classList.toggle('modal--detail-no-delete', pastEnded)
+    }
+    const detailFooter = detailOverlay.querySelector('.modal__footer--detail')
+    if (detailFooter) {
+      detailFooter.hidden = pastEnded
+      detailFooter.style.display = pastEnded ? 'none' : ''
     }
 
     detailOverlay.removeAttribute('hidden')
