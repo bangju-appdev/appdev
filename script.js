@@ -20,7 +20,7 @@
 
   /** 구글 Apps Script 웹 앱 (배포 URL) */
   const GAS_URL =
-    'https://script.google.com/macros/s/AKfycbzwOLYwcfo74MOJ8mI13sw67X-gWwa6yzQS-7LklBGxqn-pr9I4snlV0PEcSV4biQ65Xg/exec'
+    'https://script.google.com/macros/s/AKfycbyznsLDyzsQPDlEr39U4J7RU0ssaBmv7zwpoMVpWIcYTWhtHRGBqIc3IIFpMc4rZaDT/exec'
 
   /** 예약 가능 장소. `fetchAppConfig()`로 시트 Config의 LOCATIONS를 반영. */
   let PLACES = ['다목적실', '유아예배실 1', '유아예배실 2']
