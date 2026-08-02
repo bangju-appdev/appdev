@@ -1,9 +1,8 @@
 // ==========================================
 // 1. 환경 설정 (팀장님 여기서 수정하세요)
 // ==========================================
-var ADMIN_PASSWORD = "우리교회관리자123"; // 실제 사용할 관리자 비번으로 수정
 var DB_SHEET_NAME = "Reserve_DB"; // 시트 탭 이름 확인
-/** Key / Value / 설명 형식 — MAX_HOURS, OPEN_DAYS, LOCATIONS */
+/** Key / Value / 설명 형식 — MAX_HOURS, OPEN_DAYS, LOCATIONS, MASTERPW */
 var CONFIG_SHEET_NAME = "Config";
 
 // ==========================================
@@ -66,7 +65,8 @@ var CONFIG_DEFAULTS_ = {
 };
 
 /**
- * Config 시트에서 설정 로드 (열 A=Key, B=Value).
+ * Config 시트에서 공개 설정 로드 (열 A=Key, B=Value).
+ * MASTERPW는 여기에 넣지 않음(브라우저 getConfig 응답에 노출 방지).
  * 반환: { maxHours: number, openDays: number, locations: string[] }
  */
 function getConfig_() {
@@ -105,7 +105,63 @@ function getConfig_() {
   return out;
 }
 
-/** 편집기 실행·테스트용 */
+/**
+ * Config 시트의 MASTERPW (관리자 마스터 비밀번호).
+ * 이 값을 입력하면 상세조회/수정/취소가 무조건 통과.
+ * 비어 있으면 관리자 우회 없음(예약 건별 비밀번호만 유효).
+ */
+function getMasterPassword_() {
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sh = ss.getSheetByName(CONFIG_SHEET_NAME);
+    if (!sh) return "";
+    var data = sh.getDataRange().getDisplayValues();
+    for (var r = 1; r < data.length; r++) {
+      var keyNorm = String(data[r][0] || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[\s_-]/g, "");
+      if (keyNorm === "MASTERPW") {
+        return String(data[r][1] != null ? data[r][1] : "").trim();
+      }
+    }
+  } catch (ignore) {}
+  return "";
+}
+
+/**
+ * 비밀번호 인가 순서:
+ * 1) 예약 건에 저장된 비밀번호와 일치 → 통과
+ * 2) Config MASTERPW와 일치 → 통과
+ * 3) 그 외 → 거부
+ */
+function isPasswordAuthorized_(inputPassword, rowPassword) {
+  var input = String(inputPassword != null ? inputPassword : "").trim();
+  if (!input) return false;
+
+  var rowPw = String(rowPassword != null ? rowPassword : "").trim();
+  if (rowPw && input === rowPw) return true;
+
+  var master = getMasterPassword_();
+  if (master && input === master) return true;
+
+  return false;
+}
+
+/**
+ * 편집기에서 실행해 MASTERPW 인식 여부만 확인 (비밀번호 값은 로그하지 않음).
+ * 메뉴: 실행 → testMasterPasswordSetup
+ */
+function testMasterPasswordSetup() {
+  var master = getMasterPassword_();
+  Logger.log(
+    master
+      ? "MASTERPW 인식됨 (길이 " + master.length + ")"
+      : "MASTERPW 없음 — Config A열 Key가 MASTERPW 인지, 헤더 다음 행인지 확인"
+  );
+}
+
+/** 편집기 실행·테스트용 (MASTERPW 미포함) */
 function getConfig() {
   return getConfig_();
 }
@@ -161,10 +217,7 @@ function doPost(e) {
     if (params.mode === "getDetail") {
       for (var i = 1; i < data.length; i++) {
         if (data[i][0] == params.id) {
-          if (
-            params.password === ADMIN_PASSWORD ||
-            data[i][9] == params.password
-          ) {
+          if (isPasswordAuthorized_(params.password, data[i][9])) {
             return withCors_(
               ContentService.createTextOutput(
                 JSON.stringify({
@@ -191,10 +244,7 @@ function doPost(e) {
       var targetRow = -1;
       for (var j = 1; j < data.length; j++) {
         if (data[j][0] == params.id) {
-          if (
-            params.password === ADMIN_PASSWORD ||
-            data[j][9] == params.password
-          ) {
+          if (isPasswordAuthorized_(params.password, data[j][9])) {
             targetRow = j + 1;
             break;
           }
@@ -220,10 +270,7 @@ function doPost(e) {
       var rowIdx = -1;
       for (var k = 1; k < data.length; k++) {
         if (data[k][0] == params.id) {
-          if (
-            params.password === ADMIN_PASSWORD ||
-            data[k][9] == params.password
-          ) {
+          if (isPasswordAuthorized_(params.password, data[k][9])) {
             rowIdx = k;
             break;
           }

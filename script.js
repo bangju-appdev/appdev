@@ -1047,6 +1047,10 @@
         id: r.id,
         password: plainPassword,
       })
+      if (text === 'AuthFail') {
+        alert('비밀번호가 일치하지 않습니다.')
+        return
+      }
       if (text.startsWith('Error:') || text.startsWith('Unauthorized')) {
         alert(text)
         return
@@ -1193,6 +1197,10 @@
         render()
         updateBodyScrollLock()
         alert('예약이 취소되었습니다.')
+        return
+      }
+      if (text === 'AuthFail') {
+        alert('비밀번호가 일치하지 않습니다.')
         return
       }
       if (text.startsWith('Error:') || text.startsWith('Unauthorized')) {
