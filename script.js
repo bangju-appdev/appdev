@@ -115,8 +115,9 @@
   }
 
   /**
-   * doGet 목록: CORS 가능한 경우 fetch로 JSON 배열 수신.
-   * redirect: 'follow'로 GAS 리다이렉트 체인 처리.
+   * doGet 목록 fetch.
+   * 주의: PC Chrome은 GAS의 script.google.com → googleusercontent.com 리다이렉트에서
+   * CORS로 자주 실패함. 커스텀 헤더는 preflight(OPTIONS)를 유발하므로 넣지 않음.
    */
   async function gasFetchGetReservationRows() {
     const u = new URL(GAS_URL)
@@ -127,11 +128,6 @@
       mode: 'cors',
       cache: 'no-store',
       credentials: 'omit',
-      headers: {
-        Accept: 'application/json, text/plain, */*',
-        'Cache-Control': 'no-cache',
-        Pragma: 'no-cache',
-      },
     })
     if (!res.ok) {
       throw new Error(`[GAS] GET HTTP ${res.status}`)
@@ -150,11 +146,8 @@
   }
 
   /**
-   * fetch가 CORS로 막힐 때만 사용. `<script src>`로 로드하면 브라우저가 교차 출처 스크립트 실행을 허용하는 경우가 있음.
-   * GAS `doGet(e)`에서 `e.parameter.callback`이 있으면 아래처럼 반환해야 함:
-   *   return ContentService.createTextOutput(e.parameter.callback + '(' + JSON.stringify(rows) + ');')
-   *     .setMimeType(ContentService.MimeType.JAVASCRIPT);
-   * callback 미지원 시 이 폴백은 실패함.
+   * GAS doGet JSONP. `<script src>`는 CORS 리다이렉트 제한을 받지 않아
+   * PC Chrome에서도 목록 조회가 안정적임. callback 파라미터 지원 필요.
    */
   function gasGetReservationRowsViaJsonp() {
     return new Promise((resolve, reject) => {
@@ -184,6 +177,7 @@
         finish(null, data)
       }
 
+      script.async = true
       script.onerror = () => finish(new Error('[GAS] JSONP 스크립트 로드 실패'), null)
 
       const u = new URL(GAS_URL)
@@ -428,11 +422,6 @@
       mode: 'cors',
       cache: 'no-store',
       credentials: 'omit',
-      headers: {
-        Accept: 'application/json, text/plain, */*',
-        'Cache-Control': 'no-cache',
-        Pragma: 'no-cache',
-      },
     })
     if (!res.ok) {
       throw new Error(`[GAS] getConfig HTTP ${res.status}`)
@@ -450,9 +439,7 @@
     return data
   }
 
-  /**
-   * fetch CORS 차단 시(로컬 127.0.0.1 등). GAS doGet에 `mode=getConfig&callback=` 지원 필요.
-   */
+  /** getConfig JSONP — PC Chrome CORS 우회용. */
   function gasGetConfigViaJsonp() {
     return new Promise((resolve, reject) => {
       const cbName = `__rrGasCfgJsonp_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`
@@ -481,6 +468,7 @@
         finish(null, data)
       }
 
+      script.async = true
       script.onerror = () =>
         finish(new Error('[GAS] getConfig JSONP 스크립트 로드 실패'), null)
 
@@ -498,16 +486,13 @@
     try {
       let cfg
       try {
+        // PC Chrome: GAS 리다이렉트 CORS 차단 → JSONP 우선
+        cfg = await gasGetConfigViaJsonp()
+      } catch (jsonpErr) {
+        console.warn('[GAS] getConfig JSONP 실패 — fetch 재시도', jsonpErr)
         cfg = await gasFetchGetConfig()
-      } catch (fetchErr) {
-        if (isLikelyFetchBlockedError(fetchErr)) {
-          console.warn('[GAS] getConfig fetch 실패 — JSONP 재시도', fetchErr)
-          cfg = await gasGetConfigViaJsonp()
-        } else {
-          throw fetchErr
-        }
       }
-      if (!cfg || typeof cfg !== 'object') {
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
         throw new Error('[GAS] getConfig 응답 형식 오류')
       }
       const h = Number(cfg.maxHours)
@@ -560,27 +545,29 @@
     }
   }
 
-  /** 달력·목록은 GAS doGet만 사용 (비밀번호 미포함 응답 가정). fetch 실패 시 JSONP 폴백. */
+  /**
+   * 달력·목록은 GAS doGet만 사용 (비밀번호 미포함 응답 가정).
+   * PC Chrome은 fetch CORS(리다이렉트)로 자주 실패하므로 JSONP를 우선 사용.
+   */
   async function fetchSheetReservations() {
     try {
       let data
       try {
-        data = await gasFetchGetReservationRows()
-      } catch (fetchErr) {
-        console.warn('[GAS] GET(fetch) 실패 — JSONP 재시도', fetchErr)
+        data = await gasGetReservationRowsViaJsonp()
+      } catch (jsonpErr) {
+        console.warn('[GAS] GET(JSONP) 실패 — fetch 재시도', jsonpErr)
         try {
-          const payload = await gasGetReservationRowsViaJsonp()
-          if (!Array.isArray(payload)) {
-            console.warn('[GAS] JSONP 응답이 배열이 아님')
-            sheetReservations = []
-            return
-          }
-          data = payload
-        } catch (jsonpErr) {
-          console.warn('[GAS] JSONP도 실패', jsonpErr)
+          data = await gasFetchGetReservationRows()
+        } catch (fetchErr) {
+          console.warn('[GAS] fetch도 실패', fetchErr)
           sheetReservations = []
           return
         }
+      }
+      if (!Array.isArray(data)) {
+        console.warn('[GAS] 목록 응답이 배열이 아님', data)
+        sheetReservations = []
+        return
       }
 
       sheetReservations = data
