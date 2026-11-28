@@ -923,6 +923,10 @@
       inputTimeStart.disabled = false
       inputTimeStart.readOnly = false
     }
+    if (inputTimeEnd && inputTimeEnd.tagName === 'SELECT') {
+      inputTimeEnd.innerHTML = ''
+      inputTimeEnd.value = ''
+    }
     ensureReservationModalDefaultsStored()
     const titleEl = document.getElementById('reservation-modal-title')
     const submitBtn = document.getElementById('reservation-submit')
@@ -1257,7 +1261,7 @@
   }
 
   /**
-   * 장소·일자·시작 시간 고정, 종료·예약자·소속·연락처·목적 수정 가능.
+   * 장소·일자는 고정. 시작·종료·예약자·소속·연락처·목적 수정 가능.
    * @param {string} plainPassword
    * @param {{ name?: string, phone?: string, purpose?: string, group?: string }} detailJson
    */
@@ -1294,7 +1298,7 @@
     inputDate.value = formatDateDot(modalAnchorDate)
 
     const startStr = normalizeTimeStr(r.start)
-    fillReservationStartSelect(startStr, true)
+    fillReservationStartSelect(startStr, false)
 
     /** 달력(doGet displayValues) 기준 종료시간 우선 — getDetail의 시트 Date 직렬화 오류 방지 */
     const endRaw =
@@ -1318,7 +1322,7 @@
     overlay.removeAttribute('hidden')
     overlay.setAttribute('aria-hidden', 'false')
     updateBodyScrollLock()
-    inputTimeEnd.focus()
+    inputTimeStart.focus()
   }
 
   async function requestReservationCancel(plainPassword) {
@@ -1412,6 +1416,44 @@
     return h * 60 + m
   }
 
+  /** [ns, ne), [es, ee) 구간 겹침 — 딱 맞닿음은 겹침 아님 */
+  function intervalsOverlapMinutes(ns, ne, es, ee) {
+    if (
+      Number.isNaN(ns) ||
+      Number.isNaN(ne) ||
+      Number.isNaN(es) ||
+      Number.isNaN(ee)
+    ) {
+      return false
+    }
+    if (ne <= ns || ee <= es) return false
+    return ns < ee && ne > es
+  }
+
+  /**
+   * 같은 장소·날짜에서 다른 예약과 시간이 겹치는지.
+   * @param {string} [excludeId] 수정 중인 자기 예약번호
+   */
+  function reservationOverlapsExisting(
+    place,
+    dateYmd,
+    startM,
+    endM,
+    excludeId,
+  ) {
+    const dayKey = String(dateYmd || '')
+    const skipId = excludeId != null && String(excludeId).trim() !== ''
+      ? String(excludeId).trim()
+      : ''
+    return reservationsForPlace(place).some((r) => {
+      if (skipId && String(r.id) === skipId) return false
+      if (reservationDateKeyForCompare(r.date) !== dayKey) return false
+      const es = parseTimeToMinutes(normalizeTimeStr(r.start))
+      const ee = parseTimeToMinutes(normalizeTimeStr(r.end))
+      return intervalsOverlapMinutes(startM, endM, es, ee)
+    })
+  }
+
   /**
    * 8:00~22:00 안에서 SLOT_STEP_MIN 격자로 맞춤 (Config HOUR_TERM).
    */
@@ -1453,7 +1495,7 @@
   }
 
   /**
-   * 시작 시각 옵션. 신규는 HOUR_TERM 격자, 수정은 잠금(기존 값 유지).
+   * 시작 시각 옵션. HOUR_TERM 격자. 지금 값이 격자가 아니면(예전 30분) 선택지에 남김.
    */
   function fillReservationStartSelect(preferredStartHHmm, locked) {
     if (!inputTimeStart) return
@@ -1496,31 +1538,24 @@
       return
     }
     const snapped = pref ? snapToSlot(pref) : ''
-    if (snapped && [...sel.options].some((o) => o.value === snapped)) {
-      sel.value = snapped
-    } else if (pref && [...sel.options].some((o) => o.value === pref)) {
+    if (pref && [...sel.options].some((o) => o.value === pref)) {
       sel.value = pref
+    } else if (snapped && [...sel.options].some((o) => o.value === snapped)) {
+      sel.value = snapped
     } else {
       sel.value = sel.options[0].value
     }
   }
 
   /**
-   * 종료 옵션(시작~최대 MAX_RESERVATION_SPAN · 22:00까지). HOUR_TERM 격자.
-   * 기존 30분 예약 수정 시 지금 종료가 격자에 없으면 그 값만 선택지에 남김.
+   * 종료 옵션(시작 다음 칸 ~ 시작+MAX_HOURS, 22:00 이하). HOUR_TERM 격자.
+   * 시작을 나중에 바꿔 길이가 넘으면 기존 종료는 남기고 저장 때 검사.
+   * 기존 30분 값이 격자에 없으면 선택지에 남김.
    */
   function fillReservationEndSelect(preferredEndHHmm) {
     if (!inputTimeStart || !inputTimeEnd) return
 
-    const startStr = inputTimeStart.value
-      ? snapToSlot(inputTimeStart.value)
-      : ''
-    if (inputTimeStart.tagName !== 'SELECT' || !inputTimeStart.disabled) {
-      inputTimeStart.value = startStr
-    }
-    const startM = parseTimeToMinutes(
-      inputTimeStart.value || startStr,
-    )
+    const startM = parseTimeToMinutes(inputTimeStart.value)
     if (Number.isNaN(startM)) return
 
     const maxEndM = Math.min(
@@ -1549,6 +1584,9 @@
     ) {
       ensureSelectOption(sel, String(preferredEndHHmm).trim())
     }
+    if (prev && parseTimeToMinutes(prev) > startM) {
+      ensureSelectOption(sel, prev)
+    }
 
     if (!sel.options.length) {
       const opt = document.createElement('option')
@@ -1558,19 +1596,20 @@
       return
     }
 
-    const preferM = Math.min(startM + 60, maxEndM)
-    const preferStr = valueFromMinutes(preferM)
+    const defaultEndM = Math.min(startM + 60, maxEndM)
+    const defaultEndStr = valueFromMinutes(defaultEndM)
     const pref =
       preferredEndHHmm != null && String(preferredEndHHmm).trim() !== ''
         ? String(preferredEndHHmm).trim()
         : ''
+    const optionValues = [...sel.options].map((o) => o.value)
     let chosen = ''
-    if (pref && [...sel.options].some((o) => o.value === pref)) {
+    if (pref && optionValues.includes(pref) && parseTimeToMinutes(pref) > startM) {
       chosen = pref
-    } else if ([...sel.options].some((o) => o.value === preferStr)) {
-      chosen = preferStr
-    } else if (prev && [...sel.options].some((o) => o.value === prev)) {
+    } else if (prev && optionValues.includes(prev) && parseTimeToMinutes(prev) > startM) {
       chosen = prev
+    } else if (optionValues.includes(defaultEndStr)) {
+      chosen = defaultEndStr
     } else {
       chosen = sel.options[0].value
     }
@@ -1841,6 +1880,7 @@
       params.set('mode', 'update')
       params.set('id', ctx.id)
       params.set('password', ctx.password)
+      params.set('startTime', ts)
       params.set('endTime', te)
       params.set('name', inputName.value.trim())
       params.set('group', inputAffiliation.value.trim())
@@ -1876,6 +1916,7 @@
           if (row.id !== id) return row
           return {
             ...row,
+            start: ts,
             end: te,
             nameMasked: inputName.value.trim() || row.nameMasked,
           }
@@ -1890,7 +1931,7 @@
 
       if (text === 'Conflict') {
         alert(
-          '해당 장소·날짜·시간에 이미 예약이 있습니다.\n종료 시간을 조정해 주세요.',
+          '해당 장소·날짜·시간에 이미 예약이 있습니다.\n다른 시간을 선택해 주세요.',
         )
         return
       }
@@ -2033,7 +2074,6 @@
       if (e.target === overlay) closeReservationModal()
     })
     inputTimeStart.addEventListener('change', () => {
-      if (reservationFormMode === 'edit') return
       fillReservationEndSelect()
     })
     form.addEventListener('submit', (e) => {
@@ -2067,6 +2107,27 @@
       if (spanM > MAX_RESERVATION_SPAN_MINUTES) {
         alert(
           `예약 시간은 시작부터 최대 ${maxReservationSpanLabelKo()}까지 선택할 수 있습니다.`,
+        )
+        return
+      }
+
+      const isoOverlap = dotDateToISO(inputDate.value)
+      const excludeId =
+        reservationFormMode === 'edit' && editSubmitContext?.id
+          ? editSubmitContext.id
+          : ''
+      if (
+        isoOverlap &&
+        reservationOverlapsExisting(
+          selectPlace.value,
+          isoOverlap,
+          startM,
+          endM,
+          excludeId,
+        )
+      ) {
+        alert(
+          '해당 장소·날짜·시간에 이미 예약이 있습니다.\n다른 시간을 선택해 주세요.',
         )
         return
       }

@@ -590,7 +590,7 @@ body {
   grid-template-columns: 4.25rem 1fr;
   align-items: stretch;
   min-width: 0;
-  min-height: min(560px, 62vh);
+  min-height: calc(14 * 4.75rem);
 }
 
 .cal__day-ruler {
@@ -619,7 +619,7 @@ body {
 
 .cal__day-ruler-hour {
   flex: 1 1 0;
-  min-height: 44px;
+  min-height: 4.75rem;
   display: flex;
   align-items: flex-start;
   justify-content: flex-end;
@@ -636,7 +636,7 @@ body {
 
 .cal__day-track {
   position: relative;
-  min-height: min(560px, 62vh);
+  min-height: calc(14 * 4.75rem);
   flex: 1;
   min-width: 0;
   isolation: isolate;
@@ -652,7 +652,7 @@ body {
 
 .cal__day-hour-empty {
   flex: 1 1 0;
-  min-height: 44px;
+  min-height: 4.75rem;
   margin: 0;
   padding: 0 0.5rem;
   border: none;
@@ -666,7 +666,7 @@ body {
 }
 
 .cal__day-hour-plus {
-  font-size: 0.75rem;
+  font-size: 0.85rem;
   font-weight: 700;
   color: var(--green-deep);
   opacity: 0.35;

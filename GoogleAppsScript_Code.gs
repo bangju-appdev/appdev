@@ -308,21 +308,40 @@ function doPost(e) {
       var dateLocked = data[rowIdx][2];
       var startLocked = data[rowIdx][3];
 
+      var sheetStartMin = reservationTimeToMinutes_(startLocked, tz);
+      var newStartMin = reservationTimeToMinutes_(params.startTime, tz);
+      if (isNaN(newStartMin)) newStartMin = sheetStartMin;
       var newEndMin = reservationTimeToMinutes_(params.endTime, tz);
-      var startMin = reservationTimeToMinutes_(startLocked, tz);
-      if (isNaN(newEndMin) || isNaN(startMin) || newEndMin <= startMin) {
+      if (isNaN(newEndMin) || isNaN(newStartMin) || newEndMin <= newStartMin) {
         return withCors_(
           ContentService.createTextOutput("Error: Invalid time range").setMimeType(
             ContentService.MimeType.TEXT
           )
         );
       }
-      if (newEndMin - startMin > maxReservationSpanMinutes_()) {
+      if (newEndMin - newStartMin > maxReservationSpanMinutes_()) {
         return withCors_(
           ContentService.createTextOutput(
             "Error: Exceeds max reservation span"
           ).setMimeType(ContentService.MimeType.TEXT)
         );
+      }
+      var termUp = Number(getConfigCached_().hourTerm) || 60;
+      if (termUp !== 30 && termUp !== 60) termUp = 60;
+      if (newStartMin !== sheetStartMin && newStartMin % termUp !== 0) {
+        return withCors_(
+          ContentService.createTextOutput("Error: Invalid time grid").setMimeType(
+            ContentService.MimeType.TEXT
+          )
+        );
+      }
+      var startToWrite = String(params.startTime || "").trim();
+      if (!startToWrite) {
+        startToWrite =
+          Object.prototype.toString.call(startLocked) === "[object Date]" &&
+          !isNaN(startLocked.getTime())
+            ? Utilities.formatDate(startLocked, tz, "HH:mm")
+            : String(startLocked);
       }
 
       var dateParam = "";
@@ -360,7 +379,7 @@ function doPost(e) {
         if (isNaN(exStartMin) || isNaN(exEndMin) || exEndMin <= exStartMin)
           return false;
         return intervalsOverlapMinutes_(
-          startMin,
+          newStartMin,
           newEndMin,
           exStartMin,
           exEndMin
@@ -376,8 +395,9 @@ function doPost(e) {
 
       var formattedPhoneUp = formatReservationPhone_(params.phone);
       var sheetRow = rowIdx + 1;
-      sheet.getRange(sheetRow, 5, 1, 5).setValues([
+      sheet.getRange(sheetRow, 4, 1, 6).setValues([
         [
+          startToWrite,
           params.endTime,
           params.name,
           params.group,
