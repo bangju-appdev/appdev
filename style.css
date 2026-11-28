@@ -600,9 +600,26 @@ body {
   background: var(--surface-subtle);
 }
 
+.cal__sync {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.cal__day-hint {
+  padding: 0.55rem 0.9rem 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--green-deep);
+  background: var(--green-soft-bg);
+  border-bottom: 1px solid var(--line-softer);
+}
+
 .cal__day-ruler-hour {
   flex: 1 1 0;
-  min-height: 26px;
+  min-height: 44px;
   display: flex;
   align-items: flex-start;
   justify-content: flex-end;
@@ -635,14 +652,29 @@ body {
 
 .cal__day-hour-empty {
   flex: 1 1 0;
-  min-height: 26px;
+  min-height: 44px;
   margin: 0;
-  padding: 0;
+  padding: 0 0.5rem;
   border: none;
   border-bottom: 1px solid var(--line-softer);
   background: transparent;
   cursor: pointer;
   transition: background 0.12s ease;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.cal__day-hour-plus {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--green-deep);
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.cal__day-hour-empty:hover .cal__day-hour-plus {
+  opacity: 0.85;
 }
 
 .cal__day-hour-empty:last-child {
@@ -1032,8 +1064,16 @@ body {
   min-width: 0;
 }
 
+.modal__time-pair .modal__select--time-start,
 .modal__time-pair .modal__select--time-end {
   font-variant-numeric: tabular-nums;
+}
+
+.modal__select:disabled {
+  cursor: default;
+  color: var(--text-secondary);
+  opacity: 1;
+  background-color: var(--surface-subtle);
 }
 
 /* 시작(HH:mm 텍스트)·종료(select) 동일 숫자 폭 */

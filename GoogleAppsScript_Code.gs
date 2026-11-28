@@ -1,9 +1,16 @@
 // ==========================================
-// 1. 환경 설정 (팀장님 여기서 수정하세요)
+// 1. 환경 설정
 // ==========================================
 var DB_SHEET_NAME = "Reserve_DB"; // 시트 탭 이름 확인
-/** Key / Value / 설명 형식 — MAX_HOURS, OPEN_DAYS, LOCATIONS, MASTERPW */
+/** Key / Value / 설명 형식 — MAX_HOURS, OPEN_DAYS, LOCATIONS, HOUR_TERM, MASTERPW
+ *  HOUR_TERM: 30 또는 60 (달력 칸·시작/종료 간격, 분). 그 외는 60.
+ */
 var CONFIG_SHEET_NAME = "Config";
+
+var CACHE_LIST_KEY_ = "rr_list_v1";
+var CACHE_CFG_KEY_ = "rr_cfg_v1";
+var CACHE_LIST_SEC_ = 30;
+var CACHE_CFG_SEC_ = 300;
 
 // ==========================================
 // CORS: 브라우저 fetch용 (런타임 미지원 시 무시)
@@ -61,18 +68,50 @@ function endTimeToHHmm_(cellVal, tzStr) {
 var CONFIG_DEFAULTS_ = {
   maxHours: 3,
   openDays: 14,
+  hourTerm: 60,
   locations: ["다목적실", "유아예배실 1", "유아예배실 2"],
 };
+
+function cache_() {
+  return CacheService.getScriptCache();
+}
+
+function invalidateListCache_() {
+  try {
+    cache_().remove(CACHE_LIST_KEY_);
+  } catch (ignore) {}
+}
+
+function configKeyNorm_(key) {
+  return String(key || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s_-]/g, "");
+}
+
+function getConfigCached_() {
+  try {
+    var raw = cache_().get(CACHE_CFG_KEY_);
+    if (raw) return JSON.parse(raw);
+  } catch (ignore) {}
+  var cfg = getConfig_();
+  try {
+    cache_().put(CACHE_CFG_KEY_, JSON.stringify(cfg), CACHE_CFG_SEC_);
+  } catch (ignore) {}
+  return cfg;
+}
 
 /**
  * Config 시트에서 공개 설정 로드 (열 A=Key, B=Value).
  * MASTERPW는 여기에 넣지 않음(브라우저 getConfig 응답에 노출 방지).
- * 반환: { maxHours: number, openDays: number, locations: string[] }
+ * 반환: { maxHours, openDays, hourTerm, locations }
+ * hourTerm: Config HOUR_TERM (30 또는 60). 그 외는 60.
  */
 function getConfig_() {
   var out = {
     maxHours: CONFIG_DEFAULTS_.maxHours,
     openDays: CONFIG_DEFAULTS_.openDays,
+    hourTerm: CONFIG_DEFAULTS_.hourTerm,
     locations: CONFIG_DEFAULTS_.locations.slice(),
   };
   try {
@@ -81,14 +120,17 @@ function getConfig_() {
     if (!sh) return out;
     var data = sh.getDataRange().getValues();
     for (var r = 1; r < data.length; r++) {
-      var key = String(data[r][0] || "").trim();
+      var key = configKeyNorm_(data[r][0]);
       var val = data[r][1];
-      if (key === "MAX_HOURS") {
+      if (key === "MAXHOURS") {
         var h = parseInt(val, 10);
         if (!isNaN(h) && h >= 1 && h <= 24) out.maxHours = h;
-      } else if (key === "OPEN_DAYS") {
+      } else if (key === "OPENDAYS") {
         var d = parseInt(val, 10);
         if (!isNaN(d) && d >= 1 && d <= 366) out.openDays = d;
+      } else if (key === "HOURTERM") {
+        var t = parseInt(val, 10);
+        if (t === 30 || t === 60) out.hourTerm = t;
       } else if (key === "LOCATIONS") {
         var list = String(val || "")
           .split(/[,，、]/)
@@ -115,13 +157,10 @@ function getMasterPassword_() {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sh = ss.getSheetByName(CONFIG_SHEET_NAME);
     if (!sh) return "";
-    var data = sh.getDataRange().getDisplayValues();
+    var data = sh.getDataRange().getValues();
     for (var r = 1; r < data.length; r++) {
-      var keyNorm = String(data[r][0] || "")
-        .trim()
-        .toUpperCase()
-        .replace(/[\s_-]/g, "");
-      if (keyNorm === "MASTERPW") {
+      var key = String(data[r][0] || "").trim().toUpperCase();
+      if (key === "MASTERPW") {
         return String(data[r][1] != null ? data[r][1] : "").trim();
       }
     }
@@ -130,35 +169,15 @@ function getMasterPassword_() {
 }
 
 /**
- * 비밀번호 인가 순서:
- * 1) 예약 건에 저장된 비밀번호와 일치 → 통과
- * 2) Config MASTERPW와 일치 → 통과
- * 3) 그 외 → 거부
+ * 예약 건 비밀번호 또는 Config MASTERPW와 일치하면 true.
  */
 function isPasswordAuthorized_(inputPassword, rowPassword) {
-  var input = String(inputPassword != null ? inputPassword : "").trim();
-  if (!input) return false;
-
-  var rowPw = String(rowPassword != null ? rowPassword : "").trim();
-  if (rowPw && input === rowPw) return true;
-
+  var input = String(inputPassword != null ? inputPassword : "");
+  var rowPw = String(rowPassword != null ? rowPassword : "");
+  if (input === rowPw && input !== "") return true;
   var master = getMasterPassword_();
   if (master && input === master) return true;
-
   return false;
-}
-
-/**
- * 편집기에서 실행해 MASTERPW 인식 여부만 확인 (비밀번호 값은 로그하지 않음).
- * 메뉴: 실행 → testMasterPasswordSetup
- */
-function testMasterPasswordSetup() {
-  var master = getMasterPassword_();
-  Logger.log(
-    master
-      ? "MASTERPW 인식됨 (길이 " + master.length + ")"
-      : "MASTERPW 없음 — Config A열 Key가 MASTERPW 인지, 헤더 다음 행인지 확인"
-  );
 }
 
 /** 편집기 실행·테스트용 (MASTERPW 미포함) */
@@ -168,7 +187,7 @@ function getConfig() {
 
 /** 신규 예약·수정 시 최대 허용 길이(분) */
 function maxReservationSpanMinutes_() {
-  var c = getConfig_();
+  var c = getConfigCached_();
   var h = Number(c.maxHours);
   if (isNaN(h) || h < 1) h = CONFIG_DEFAULTS_.maxHours;
   if (h > 24) h = 24;
@@ -177,7 +196,7 @@ function maxReservationSpanMinutes_() {
 
 /** 신규 저장 시 장소가 Config 목록에 있는지 */
 function placeAllowed_(placeStr) {
-  var cfg = getConfig_();
+  var cfg = getConfigCached_();
   var p = String(placeStr || "").trim();
   var locs = cfg.locations || [];
   for (var i = 0; i < locs.length; i++) {
@@ -252,6 +271,7 @@ function doPost(e) {
       }
       if (targetRow !== -1) {
         sheet.getRange(targetRow, 12).setValue("Y");
+        invalidateListCache_();
         return withCors_(
           ContentService.createTextOutput("CancelSuccess").setMimeType(
             ContentService.MimeType.TEXT
@@ -365,6 +385,7 @@ function doPost(e) {
           params.purpose,
         ],
       ]);
+      invalidateListCache_();
       return withCors_(
         ContentService.createTextOutput("UpdateSuccess").setMimeType(
           ContentService.MimeType.TEXT
@@ -396,6 +417,15 @@ function doPost(e) {
         ContentService.createTextOutput(
           "Error: Exceeds max reservation span"
         ).setMimeType(ContentService.MimeType.TEXT)
+      );
+    }
+    var term = Number(getConfigCached_().hourTerm) || 60;
+    if (term !== 30 && term !== 60) term = 60;
+    if (newStartMin % term !== 0 || newEndMin % term !== 0) {
+      return withCors_(
+        ContentService.createTextOutput("Error: Invalid time grid").setMimeType(
+          ContentService.MimeType.TEXT
+        )
       );
     }
     var isConflictNew = data.slice(1).some(function (row) {
@@ -435,6 +465,7 @@ function doPost(e) {
       "N",
     ];
     sheet.appendRow(rowData);
+    invalidateListCache_();
     return withCors_(
       ContentService.createTextOutput("Success:" + reservationID).setMimeType(
         ContentService.MimeType.TEXT
@@ -452,41 +483,72 @@ function doPost(e) {
 // ==========================================
 // 3. 달력 표시용 일반 데이터 조회 (GET 방식)
 // ==========================================
-function doGet(e) {
-  e = e || {};
-  var p = e.parameter || {};
-  if (p.mode === "getConfig") {
-    var cfgOut = getConfig_();
-    var cbCfg = p.callback;
-    if (cbCfg) {
-      var cfgPayload = cbCfg + "(" + JSON.stringify(cfgOut) + ");";
-      return withCors_(
-        ContentService.createTextOutput(cfgPayload).setMimeType(
-          ContentService.MimeType.JAVASCRIPT
-        )
-      );
-    }
+function jsonpOrJson_(payload, callbackName) {
+  if (callbackName) {
     return withCors_(
-      ContentService.createTextOutput(JSON.stringify(cfgOut)).setMimeType(
-        ContentService.MimeType.JSON
-      )
+      ContentService.createTextOutput(
+        callbackName + "(" + JSON.stringify(payload) + ");"
+      ).setMimeType(ContentService.MimeType.JAVASCRIPT)
     );
   }
+  return withCors_(
+    ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(
+      ContentService.MimeType.JSON
+    )
+  );
+}
 
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(DB_SHEET_NAME);
-  if (!sheet) {
-    return withCors_(
-      ContentService.createTextOutput("Error: Sheet not found").setMimeType(
-        ContentService.MimeType.TEXT
-      )
-    );
+function addCalendarDaysYmd_(ymd, deltaDays, tz) {
+  var m = String(ymd).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return ymd;
+  var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  d.setDate(d.getDate() + deltaDays);
+  return Utilities.formatDate(d, tz || "Asia/Seoul", "yyyy-MM-dd");
+}
+
+function displayDateToYmd_(cellVal, tz) {
+  if (cellVal == null || cellVal === "") return "";
+  var tzLocal = String(tz || "Asia/Seoul").trim() || "Asia/Seoul";
+  if (
+    Object.prototype.toString.call(cellVal) === "[object Date]" &&
+    !isNaN(cellVal.getTime())
+  ) {
+    return Utilities.formatDate(cellVal, tzLocal, "yyyy-MM-dd");
   }
+  var s = String(cellVal).trim();
+  var m = s.match(/(\d{4})\D+(\d{1,2})\D+(\d{1,2})/);
+  if (m) {
+    var mo = ("0" + m[2]).slice(-2);
+    var da = ("0" + m[3]).slice(-2);
+    return m[1] + "-" + mo + "-" + da;
+  }
+  return "";
+}
+
+function getReservationList_(ss) {
+  try {
+    var cached = cache_().get(CACHE_LIST_KEY_);
+    if (cached) return JSON.parse(cached);
+  } catch (ignore) {}
+
+  var sheet = ss.getSheetByName(DB_SHEET_NAME);
+  if (!sheet) return [];
+  var tz = timezoneString_(ss);
+  var cfg = getConfigCached_();
+  var today = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
+  var monthStart = today.substring(0, 8) + "01";
+  var openDays = Number(cfg.openDays);
+  if (isNaN(openDays) || openDays < 1) openDays = CONFIG_DEFAULTS_.openDays;
+  var last = addCalendarDaysYmd_(today, openDays - 1, tz);
+
   var data = sheet.getDataRange().getDisplayValues();
   var result = data
     .slice(1)
     .filter(function (row) {
-      return row[11] !== "Y";
+      if (String(row[11]) === "Y") return false;
+      var ymd = displayDateToYmd_(row[2], tz);
+      if (!ymd) return false;
+      return ymd >= monthStart && ymd <= last;
     })
     .map(function (row) {
       var rawName = row[5] != null ? String(row[5]) : "";
@@ -502,20 +564,42 @@ function doGet(e) {
           (rawName.length > 2 ? rawName.substring(rawName.length - 1) : ""),
       };
     });
-  var cb = e.parameter && e.parameter.callback;
-  if (cb) {
-    var payload = cb + "(" + JSON.stringify(result) + ");";
+  try {
+    cache_().put(CACHE_LIST_KEY_, JSON.stringify(result), CACHE_LIST_SEC_);
+  } catch (ignore) {}
+  return result;
+}
+
+function doGet(e) {
+  e = e || {};
+  var p = e.parameter || {};
+  var cb = p.callback;
+  if (p.mode === "getConfig") {
+    return jsonpOrJson_(getConfigCached_(), cb);
+  }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (p.mode === "boot") {
+    var cfgBoot = getConfigCached_();
+    var boot = {
+      maxHours: cfgBoot.maxHours,
+      openDays: cfgBoot.openDays,
+      hourTerm: cfgBoot.hourTerm,
+      locations: cfgBoot.locations,
+      reservations: getReservationList_(ss),
+    };
+    return jsonpOrJson_(boot, cb);
+  }
+
+  var sheet = ss.getSheetByName(DB_SHEET_NAME);
+  if (!sheet) {
     return withCors_(
-      ContentService.createTextOutput(payload).setMimeType(
-        ContentService.MimeType.JAVASCRIPT
+      ContentService.createTextOutput("Error: Sheet not found").setMimeType(
+        ContentService.MimeType.TEXT
       )
     );
   }
-  return withCors_(
-    ContentService.createTextOutput(JSON.stringify(result)).setMimeType(
-      ContentService.MimeType.JSON
-    )
-  );
+  return jsonpOrJson_(getReservationList_(ss), cb);
 }
 
 // ==========================================

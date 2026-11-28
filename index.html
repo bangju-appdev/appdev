@@ -9,6 +9,8 @@
     <title>교회 장소 예약</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://script.google.com" />
+    <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap"
       rel="stylesheet"
@@ -92,25 +94,20 @@
                 role="group"
                 aria-labelledby="reservation-time-label"
               >
-                <!-- 종료(select)와 동일하게 24시간 HH:mm 표기. type=time은 로캘별 오전/오후 표시로 어긋남 -->
-                <input
-                  type="text"
-                  class="modal__input modal__input--time modal__input--readonly"
+                <select
+                  class="modal__input modal__select modal__select--time-start"
                   id="reservation-time-start"
                   name="timeStart"
                   required
-                  readonly
-                  tabindex="-1"
-                  autocomplete="off"
-                  aria-label="시작 시간 (달력에서 선택한 시간, 변경 불가)"
-                />
+                  aria-label="시작 시간"
+                ></select>
                 <span class="modal__tilde" aria-hidden="true">~</span>
                 <select
                   class="modal__input modal__select modal__select--time-end"
                   id="reservation-time-end"
                   name="timeEnd"
                   required
-                  aria-label="종료 시간 (30분 단위)"
+                  aria-label="종료 시간"
                 ></select>
               </div>
               <p class="modal__time-hint" id="reservation-time-hint"></p>
@@ -412,6 +409,6 @@
       </div>
     </div>
 
-    <script src="script.js?v=1.8" defer></script>
+    <script src="script.js?v=2.0" defer></script>
   </body>
 </html>

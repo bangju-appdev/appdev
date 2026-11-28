@@ -5,8 +5,12 @@
   const DAY_START_MIN = SLOT_START * 60
   const DAY_END_MIN = SLOT_END * 60
   const DAY_TOTAL_MIN = DAY_END_MIN - DAY_START_MIN
-  /** 일 보기 빈 칸·눈금 간격 (분). 30이면 8:00, 8:30, … 클릭 가능 */
-  const DAY_VIEW_SLOT_STEP_MIN = 30
+  /**
+   * 일 보기·시작/종료 칸 간격(분). Config HOUR_TERM (30 또는 60).
+   * GAS getConfig에 hourTerm이 없으면 60.
+   */
+  let SLOT_STEP_MIN = 60
+  const LS_CACHE_KEY = 'bangju-rr-cache-v1'
 
   /**
    * 예약 한 건당 허용 최대 시간(분). `fetchAppConfig()`로 시트 Config의 MAX_HOURS를 반영.
@@ -150,42 +154,7 @@
    * PC Chrome에서도 목록 조회가 안정적임. callback 파라미터 지원 필요.
    */
   function gasGetReservationRowsViaJsonp() {
-    return new Promise((resolve, reject) => {
-      const cbName = `__rrGasJsonp_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`
-      const script = document.createElement('script')
-      const timeoutMs = 25000
-      let settled = false
-      const t = setTimeout(() => {
-        finish(new Error('[GAS] JSONP 시간 초과'), null)
-      }, timeoutMs)
-
-      function finish(err, payload) {
-        if (settled) return
-        settled = true
-        clearTimeout(t)
-        try {
-          delete window[cbName]
-        } catch {
-          /* ignore */
-        }
-        if (script.parentNode) script.parentNode.removeChild(script)
-        if (err) reject(err)
-        else resolve(payload)
-      }
-
-      window[cbName] = function (data) {
-        finish(null, data)
-      }
-
-      script.async = true
-      script.onerror = () => finish(new Error('[GAS] JSONP 스크립트 로드 실패'), null)
-
-      const u = new URL(GAS_URL)
-      u.searchParams.set('callback', cbName)
-      u.searchParams.set('t', String(Date.now()))
-      script.src = u.toString()
-      document.head.appendChild(script)
-    })
+    return gasJsonp({})
   }
 
   // no-cors GET: opaque 응답만 오므로 JSON/텍스트 본문을 읽을 수 없어 목록 조회에 부적합(검토만, 미사용).
@@ -238,6 +207,7 @@
     cursor: startOfDay(new Date()),
     /** 달력·신규 예약 기본 장소 */
     selectedPlace: '다목적실',
+    listLoading: false,
   }
 
   /** GAS GET으로 받은 예약 목록 (정규화된 객체 배열) */
@@ -275,12 +245,15 @@
     document.body.style.overflow = isAnyModalOpen() ? 'hidden' : ''
   }
 
-  function showGasLoading(show) {
+  function showGasLoading(show, message) {
     if (!gasLoadingOverlay) return
+    const textEl = gasLoadingOverlay.querySelector('.gas-loading__text')
     if (show) {
+      if (textEl) textEl.textContent = message || '처리 중...'
       gasLoadingOverlay.removeAttribute('hidden')
       gasLoadingOverlay.setAttribute('aria-hidden', 'false')
     } else {
+      if (textEl) textEl.textContent = '처리 중...'
       gasLoadingOverlay.setAttribute('hidden', '')
       gasLoadingOverlay.setAttribute('aria-hidden', 'true')
     }
@@ -440,14 +413,14 @@
   }
 
   /** getConfig JSONP — PC Chrome CORS 우회용. */
-  function gasGetConfigViaJsonp() {
+  function gasJsonp(urlSearch) {
     return new Promise((resolve, reject) => {
-      const cbName = `__rrGasCfgJsonp_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`
+      const cbName = `__rrGasJsonp_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`
       const script = document.createElement('script')
       const timeoutMs = 25000
       let settled = false
       const t = setTimeout(() => {
-        finish(new Error('[GAS] getConfig JSONP 시간 초과'), null)
+        finish(new Error('[GAS] JSONP 시간 초과'), null)
       }, timeoutMs)
 
       function finish(err, payload) {
@@ -469,16 +442,49 @@
       }
 
       script.async = true
-      script.onerror = () =>
-        finish(new Error('[GAS] getConfig JSONP 스크립트 로드 실패'), null)
+      script.onerror = () => finish(new Error('[GAS] JSONP 스크립트 로드 실패'), null)
 
       const u = new URL(GAS_URL)
-      u.searchParams.set('mode', 'getConfig')
+      Object.keys(urlSearch).forEach((k) => {
+        u.searchParams.set(k, String(urlSearch[k]))
+      })
       u.searchParams.set('callback', cbName)
       u.searchParams.set('t', String(Date.now()))
       script.src = u.toString()
       document.head.appendChild(script)
     })
+  }
+
+  function gasGetConfigViaJsonp() {
+    return gasJsonp({ mode: 'getConfig' })
+  }
+
+  async function fetchBootOrFallback() {
+    try {
+      const boot = await gasJsonp({ mode: 'boot' })
+      if (
+        boot &&
+        typeof boot === 'object' &&
+        !Array.isArray(boot) &&
+        Array.isArray(boot.reservations)
+      ) {
+        applyConfigObject(boot)
+        applyReservationRows(boot.reservations)
+        saveLocalCache()
+        return
+      }
+      if (Array.isArray(boot)) {
+        applyReservationRows(boot)
+        saveLocalCache()
+        await fetchAppConfig()
+        saveLocalCache()
+        return
+      }
+    } catch (bootErr) {
+      console.warn('[GAS] boot 실패 — 설정+목록으로 재시도', bootErr)
+    }
+    await Promise.all([fetchAppConfig(), fetchSheetReservations()])
+    saveLocalCache()
   }
 
   /** Config 시트 값 적용. 실패 시 하드코딩 기본값 유지. */
@@ -492,31 +498,9 @@
         console.warn('[GAS] getConfig JSONP 실패 — fetch 재시도', jsonpErr)
         cfg = await gasFetchGetConfig()
       }
-      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+      if (!applyConfigObject(cfg)) {
         throw new Error('[GAS] getConfig 응답 형식 오류')
       }
-      const h = Number(cfg.maxHours)
-      if (!Number.isNaN(h) && h >= 1 && h <= 24) {
-        MAX_RESERVATION_SPAN_MINUTES = Math.round(h * 60)
-      }
-      const d = Number(cfg.openDays)
-      if (!Number.isNaN(d) && d >= 1 && d <= 366) {
-        BOOKING_WINDOW_INCLUSIVE_DAYS = Math.floor(d)
-      }
-      if (Array.isArray(cfg.locations) && cfg.locations.length > 0) {
-        PLACES.length = 0
-        cfg.locations.forEach((x) => {
-          const s = String(x ?? '').trim()
-          if (s) PLACES.push(s)
-        })
-      }
-      if (!PLACES.length) {
-        PLACES.push('다목적실', '유아예배실 1', '유아예배실 2')
-      }
-      if (!PLACES.includes(state.selectedPlace)) {
-        state.selectedPlace = PLACES[0]
-      }
-      refillReservationPlaceSelect()
       return true
     } catch (err) {
       console.warn('[GAS] Config 불러오기 실패 — 기본값 사용', err)
@@ -538,10 +522,88 @@
     else selectPlace.selectedIndex = 0
   }
 
+  function slotStepLabelKo() {
+    return SLOT_STEP_MIN === 60 ? '1시간' : `${SLOT_STEP_MIN}분`
+  }
+
   function refreshReservationTimeHint() {
     const el = document.getElementById('reservation-time-hint')
     if (el) {
-      el.textContent = `시작은 달력에서 고른 시간으로 고정 · 종료만 아래에서 선택(30분 단위) · 최대 ${maxReservationSpanLabelKo()}`
+      el.textContent = `시작·종료는 ${slotStepLabelKo()} 단위 · 최대 ${maxReservationSpanLabelKo()}`
+    }
+  }
+
+  function applyHourTerm(raw) {
+    const t = Number(raw)
+    if (t === 30 || t === 60) SLOT_STEP_MIN = t
+  }
+
+  function applyConfigObject(cfg) {
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return false
+    const h = Number(cfg.maxHours)
+    if (!Number.isNaN(h) && h >= 1 && h <= 24) {
+      MAX_RESERVATION_SPAN_MINUTES = Math.round(h * 60)
+    }
+    const d = Number(cfg.openDays)
+    if (!Number.isNaN(d) && d >= 1 && d <= 366) {
+      BOOKING_WINDOW_INCLUSIVE_DAYS = Math.floor(d)
+    }
+    applyHourTerm(cfg.hourTerm)
+    if (Array.isArray(cfg.locations) && cfg.locations.length > 0) {
+      PLACES.length = 0
+      cfg.locations.forEach((x) => {
+        const s = String(x ?? '').trim()
+        if (s) PLACES.push(s)
+      })
+    }
+    if (!PLACES.length) {
+      PLACES.push('다목적실', '유아예배실 1', '유아예배실 2')
+    }
+    if (!PLACES.includes(state.selectedPlace)) {
+      state.selectedPlace = PLACES[0]
+    }
+    refillReservationPlaceSelect()
+    return true
+  }
+
+  function applyReservationRows(data) {
+    if (!Array.isArray(data)) {
+      sheetReservations = []
+      return
+    }
+    sheetReservations = data
+      .map((row, idx) => normalizeReservationRow(row, idx))
+      .filter((r) => r && r.date)
+  }
+
+  function saveLocalCache() {
+    try {
+      localStorage.setItem(
+        LS_CACHE_KEY,
+        JSON.stringify({
+          maxHours: MAX_RESERVATION_SPAN_MINUTES / 60,
+          openDays: BOOKING_WINDOW_INCLUSIVE_DAYS,
+          hourTerm: SLOT_STEP_MIN,
+          locations: PLACES.slice(),
+          reservations: sheetReservations,
+        }),
+      )
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function loadLocalCache() {
+    try {
+      const raw = localStorage.getItem(LS_CACHE_KEY)
+      if (!raw) return false
+      const o = JSON.parse(raw)
+      if (!o || typeof o !== 'object') return false
+      applyConfigObject(o)
+      if (Array.isArray(o.reservations)) applyReservationRows(o.reservations)
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -570,9 +632,8 @@
         return
       }
 
-      sheetReservations = data
-        .map((row, idx) => normalizeReservationRow(row, idx))
-        .filter((r) => r && r.date)
+      applyReservationRows(data)
+      saveLocalCache()
       console.log('[GAS] 예약 건수:', sheetReservations.length)
     } catch (err) {
       console.warn('[GAS] 예약 목록 불러오기 실패', err)
@@ -774,6 +835,10 @@
     reservationFormMode = 'create'
     editSubmitContext = null
     if (selectPlace) selectPlace.disabled = false
+    if (inputTimeStart) {
+      inputTimeStart.disabled = false
+      inputTimeStart.readOnly = false
+    }
     ensureReservationModalDefaultsStored()
     const titleEl = document.getElementById('reservation-modal-title')
     const submitBtn = document.getElementById('reservation-submit')
@@ -1144,8 +1209,8 @@
     modalAnchorDate = dateFromYmd(r.date)
     inputDate.value = formatDateDot(modalAnchorDate)
 
-    const startStr = snapToHalfHourSlot(normalizeTimeStr(r.start))
-    inputTimeStart.value = startStr
+    const startStr = normalizeTimeStr(r.start)
+    fillReservationStartSelect(startStr, true)
 
     /** 달력(doGet displayValues) 기준 종료시간 우선 — getDetail의 시트 Date 직렬화 오류 방지 */
     const endRaw =
@@ -1155,7 +1220,7 @@
       detailJson['종료시간']
     let endPreferred = ''
     if (endRaw != null && String(endRaw).trim() !== '') {
-      endPreferred = snapToHalfHourSlot(normalizeTimeStr(endRaw))
+      endPreferred = normalizeTimeStr(endRaw)
     }
     fillReservationEndSelect(endPreferred || undefined)
 
@@ -1191,12 +1256,18 @@
         /^Cancel:/i.test(text) ||
         /취소\s*완료/.test(text)
       if (ok) {
+        const cancelledId = r.id
         closePasswordVerifyModal()
         closeReservationDetailModal()
-        await fetchSheetReservations()
+        sheetReservations = sheetReservations.filter((x) => x.id !== cancelledId)
+        saveLocalCache()
         render()
         updateBodyScrollLock()
         alert('예약이 취소되었습니다.')
+        void fetchSheetReservations().then(() => {
+          saveLocalCache()
+          render()
+        })
         return
       }
       if (text === 'AuthFail') {
@@ -1245,7 +1316,7 @@
     const h = Math.floor(totalMins / 60)
     const m = totalMins % 60
     if (m === 0) return `${h}시`
-    return `${h}시 30분`
+    return `${h}시 ${m}분`
   }
 
   function valueFromMinutes(totalMins) {
@@ -1261,15 +1332,15 @@
   }
 
   /**
-   * 8:00~22:00 안에서만 30분 격자(:00, :30)로 맞춤.
-   * type="time" step="1800"과 함께 쓰며, 붙여넣기·일부 브라우저 입력 보정용.
+   * 8:00~22:00 안에서 SLOT_STEP_MIN 격자로 맞춤 (Config HOUR_TERM).
    */
-  function snapToHalfHourSlot(value) {
+  function snapToSlot(value) {
     let m = parseTimeToMinutes(value)
     if (Number.isNaN(m)) return value
+    const step = SLOT_STEP_MIN || 60
     const minM = SLOT_START * 60
     const maxM = SLOT_END * 60
-    m = Math.round((m - minM) / 30) * 30 + minM
+    m = Math.round((m - minM) / step) * step + minM
     m = Math.max(minM, Math.min(maxM, m))
     return valueFromMinutes(m)
   }
@@ -1284,22 +1355,91 @@
     return `${h}시간 ${m}분`
   }
 
-  /** 시작·종료가 30분 격자 위인지(스냅 후 검증용) */
-  function isAlignedToHalfHourFromDayStart(totalMins) {
+  function isAlignedToSlot(totalMins) {
     if (Number.isNaN(totalMins)) return false
-    return (totalMins - DAY_START_MIN) % 30 === 0
+    const step = SLOT_STEP_MIN || 60
+    return (totalMins - DAY_START_MIN) % step === 0
+  }
+
+  function ensureSelectOption(sel, value) {
+    if (!sel || value == null || String(value).trim() === '') return
+    const v = String(value).trim()
+    if ([...sel.options].some((o) => o.value === v)) return
+    const opt = document.createElement('option')
+    opt.value = v
+    opt.textContent = v
+    sel.appendChild(opt)
   }
 
   /**
-   * 종료만 30분 격자 옵션(시작~최대 MAX_RESERVATION_SPAN · 22:00까지)
-   * @param {string} [preferredEndHHmm] — 있으면 옵션에 맞을 때 우선 선택(수정 폼 등)
+   * 시작 시각 옵션. 신규는 HOUR_TERM 격자, 수정은 잠금(기존 값 유지).
+   */
+  function fillReservationStartSelect(preferredStartHHmm, locked) {
+    if (!inputTimeStart) return
+    const sel = inputTimeStart
+    const isSelect = sel.tagName === 'SELECT'
+    const pref =
+      preferredStartHHmm != null && String(preferredStartHHmm).trim() !== ''
+        ? String(preferredStartHHmm).trim()
+        : ''
+
+    if (!isSelect) {
+      sel.value = pref ? snapToSlot(pref) : sel.value
+      sel.readOnly = !!locked
+      return
+    }
+
+    sel.innerHTML = ''
+    sel.disabled = !!locked
+    if (locked) {
+      ensureSelectOption(sel, pref || sel.value)
+      if (pref) sel.value = pref
+      return
+    }
+
+    for (let m = DAY_START_MIN; m < DAY_END_MIN; m += SLOT_STEP_MIN) {
+      const avail = getSlotBookingAvailability(modalAnchorDate, m)
+      if (!avail.ok) continue
+      const v = valueFromMinutes(m)
+      const opt = document.createElement('option')
+      opt.value = v
+      opt.textContent = v
+      sel.appendChild(opt)
+    }
+    if (pref) ensureSelectOption(sel, pref)
+    if (!sel.options.length) {
+      const opt = document.createElement('option')
+      opt.value = ''
+      opt.textContent = '선택 가능한 시작 시간 없음'
+      sel.appendChild(opt)
+      return
+    }
+    const snapped = pref ? snapToSlot(pref) : ''
+    if (snapped && [...sel.options].some((o) => o.value === snapped)) {
+      sel.value = snapped
+    } else if (pref && [...sel.options].some((o) => o.value === pref)) {
+      sel.value = pref
+    } else {
+      sel.value = sel.options[0].value
+    }
+  }
+
+  /**
+   * 종료 옵션(시작~최대 MAX_RESERVATION_SPAN · 22:00까지). HOUR_TERM 격자.
+   * 기존 30분 예약 수정 시 지금 종료가 격자에 없으면 그 값만 선택지에 남김.
    */
   function fillReservationEndSelect(preferredEndHHmm) {
     if (!inputTimeStart || !inputTimeEnd) return
 
-    const startStr = snapToHalfHourSlot(inputTimeStart.value)
-    inputTimeStart.value = startStr
-    const startM = parseTimeToMinutes(startStr)
+    const startStr = inputTimeStart.value
+      ? snapToSlot(inputTimeStart.value)
+      : ''
+    if (inputTimeStart.tagName !== 'SELECT' || !inputTimeStart.disabled) {
+      inputTimeStart.value = startStr
+    }
+    const startM = parseTimeToMinutes(
+      inputTimeStart.value || startStr,
+    )
     if (Number.isNaN(startM)) return
 
     const maxEndM = Math.min(
@@ -1312,7 +1452,7 @@
 
     sel.innerHTML = ''
 
-    for (let m = DAY_START_MIN; m <= DAY_END_MIN; m += 30) {
+    for (let m = DAY_START_MIN; m <= DAY_END_MIN; m += SLOT_STEP_MIN) {
       if (m <= startM) continue
       if (m > maxEndM) break
       const v = valueFromMinutes(m)
@@ -1320,6 +1460,13 @@
       opt.value = v
       opt.textContent = v
       sel.appendChild(opt)
+    }
+
+    if (
+      preferredEndHHmm != null &&
+      String(preferredEndHHmm).trim() !== ''
+    ) {
+      ensureSelectOption(sel, String(preferredEndHHmm).trim())
     }
 
     if (!sel.options.length) {
@@ -1404,7 +1551,10 @@
       return
     }
 
-    inputTimeStart.value = snapToHalfHourSlot(valueFromMinutes(startTotalMin))
+    fillReservationStartSelect(
+      snapToSlot(valueFromMinutes(startTotalMin)),
+      false,
+    )
     fillReservationEndSelect()
 
     inputName.value = ''
@@ -1540,12 +1690,25 @@
           일자: dateIso,
           비밀번호: '(콘솔 미출력)',
         })
+        const saved = pendingReservation
         pendingReservation = null
         closePasswordSetModal()
         closeReservationModal()
-        await fetchSheetReservations()
+        sheetReservations.push({
+          id: reservationId,
+          place: saved.장소,
+          date: dateIso,
+          start: saved.시작시간,
+          end: saved.종료시간,
+          nameMasked: saved.예약자,
+        })
+        saveLocalCache()
         render()
         alert(`예약이 저장되었습니다.\n예약번호: ${reservationId}`)
+        void fetchSheetReservations().then(() => {
+          saveLocalCache()
+          render()
+        })
         return
       }
 
@@ -1630,10 +1793,23 @@
       }
 
       if (text === 'UpdateSuccess') {
+        const id = ctx.id
+        sheetReservations = sheetReservations.map((row) => {
+          if (row.id !== id) return row
+          return {
+            ...row,
+            end: te,
+            nameMasked: inputName.value.trim() || row.nameMasked,
+          }
+        })
+        saveLocalCache()
         closeReservationModal()
-        await fetchSheetReservations()
         render()
         alert('예약이 수정되었습니다.')
+        void fetchSheetReservations().then(() => {
+          saveLocalCache()
+          render()
+        })
         return
       }
 
@@ -1741,7 +1917,7 @@
       return sheetReservations.slice()
     },
     async refreshFromSheet() {
-      await Promise.all([fetchAppConfig(), fetchSheetReservations()])
+      await fetchBootOrFallback()
       refreshReservationTimeHint()
       render()
     },
@@ -1781,11 +1957,18 @@
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) closeReservationModal()
     })
+    inputTimeStart.addEventListener('change', () => {
+      if (reservationFormMode === 'edit') return
+      fillReservationEndSelect()
+    })
     form.addEventListener('submit', (e) => {
       e.preventDefault()
-      let ts = snapToHalfHourSlot(inputTimeStart.value)
+      let ts = String(inputTimeStart.value || '').trim()
       let te = inputTimeEnd ? String(inputTimeEnd.value || '').trim() : ''
-      inputTimeStart.value = ts
+      if (reservationFormMode !== 'edit') {
+        ts = snapToSlot(ts)
+        inputTimeStart.value = ts
+      }
       if (!ts || !te) {
         alert('시작·종료 시간을 선택해 주세요.')
         return
@@ -1793,10 +1976,12 @@
       const startM = parseTimeToMinutes(ts)
       const endM = parseTimeToMinutes(te)
       if (
-        !isAlignedToHalfHourFromDayStart(startM) ||
-        !isAlignedToHalfHourFromDayStart(endM)
+        reservationFormMode !== 'edit' &&
+        (!isAlignedToSlot(startM) || !isAlignedToSlot(endM))
       ) {
-        alert('시작·종료 시간은 30분 단위(:00, :30)로만 선택할 수 있습니다.')
+        alert(
+          `시작·종료 시간은 ${slotStepLabelKo()} 단위로만 선택할 수 있습니다.`,
+        )
         return
       }
       if (endM <= startM) {
@@ -2069,7 +2254,16 @@
     btnDay.className = 'cal__btn cal__btn--toggle'
     btnDay.dataset.view = 'day'
     btnDay.textContent = '일'
-    right.append(btnMonth, btnDay)
+    const btnNew = document.createElement('button')
+    btnNew.type = 'button'
+    btnNew.className = 'cal__btn cal__btn--ghost'
+    btnNew.textContent = '+ 예약'
+    btnNew.setAttribute('aria-label', '새 예약')
+    const sync = document.createElement('span')
+    sync.className = 'cal__sync'
+    sync.hidden = !state.listLoading
+    sync.textContent = '불러오는 중'
+    right.append(btnMonth, btnDay, btnNew, sync)
 
     bar.append(left, title, placeWrap, right)
 
@@ -2087,8 +2281,30 @@
       state.view = 'day'
       render()
     })
+    btnNew.addEventListener('click', () => {
+      const day = startOfDay(state.cursor)
+      if (state.view !== 'day') {
+        state.view = 'day'
+        render()
+      }
+      const startM = nextAvailableStartMin(day)
+      if (startM == null) {
+        alert(
+          `예약은 오늘부터 ${BOOKING_WINDOW_INCLUSIVE_DAYS}일 이내만 가능합니다.`,
+        )
+        return
+      }
+      openReservationModal(day, { startTotalMin: startM })
+    })
 
     return { bar, title, btnMonth, btnDay }
+  }
+
+  function nextAvailableStartMin(dayDate) {
+    for (let m = DAY_START_MIN; m < DAY_END_MIN; m += SLOT_STEP_MIN) {
+      if (getSlotBookingAvailability(dayDate, m).ok) return m
+    }
+    return null
   }
 
   function navigate(delta) {
@@ -2209,6 +2425,9 @@
     const dateKey = dateKeyFromDate(curDay)
     const beyondBookableWindow =
       dateKey > lastBookableDayKeySeoul()
+    const hint = document.createElement('div')
+    hint.className = 'cal__day-hint'
+    hint.textContent = '빈 시간을 눌러 예약하세요'
 
     const list = reservationsForPlace(state.selectedPlace)
       .filter((r) => reservationDateKeyForCompare(r.date) === dateKey)
@@ -2232,7 +2451,7 @@
     for (
       let m = DAY_START_MIN;
       m < DAY_END_MIN;
-      m += DAY_VIEW_SLOT_STEP_MIN
+      m += SLOT_STEP_MIN
     ) {
       const avail = getSlotBookingAvailability(curDay, m)
       const blocked = !avail.ok
@@ -2249,6 +2468,12 @@
       if (blocked) slot.classList.add('cal__day-slot--blocked')
       slot.dataset.startMin = String(m)
       const label = valueFromMinutes(m)
+      if (!blocked) {
+        const plus = document.createElement('span')
+        plus.className = 'cal__day-hour-plus'
+        plus.textContent = '+ 예약'
+        slot.appendChild(plus)
+      }
       slot.setAttribute(
         'aria-label',
         blocked ? `${label} 예약 불가` : `${label} 새 예약`,
@@ -2309,7 +2534,7 @@
       banner.textContent = `현재일 기준 ${BOOKING_WINDOW_INCLUSIVE_DAYS}일 이내만 예약할 수 있습니다.`
       wrap.append(banner, scroll)
     } else {
-      wrap.appendChild(scroll)
+      wrap.append(hint, scroll)
     }
     return wrap
   }
@@ -2327,7 +2552,16 @@
   }
 
   void (async function init() {
-    await Promise.all([fetchAppConfig(), fetchSheetReservations()])
+    loadLocalCache()
+    refreshReservationTimeHint()
+    render()
+    state.listLoading = true
+    render()
+    try {
+      await fetchBootOrFallback()
+    } finally {
+      state.listLoading = false
+    }
     refreshReservationTimeHint()
     render()
   })()
