@@ -123,9 +123,11 @@
    * 주의: PC Chrome은 GAS의 script.google.com → googleusercontent.com 리다이렉트에서
    * CORS로 자주 실패함. 커스텀 헤더는 preflight(OPTIONS)를 유발하므로 넣지 않음.
    */
-  async function gasFetchGetReservationRows() {
+  async function gasFetchGetReservationRows(fromYmd, toYmd) {
     const u = new URL(GAS_URL)
     u.searchParams.set('t', String(Date.now()))
+    if (fromYmd) u.searchParams.set('from', fromYmd)
+    if (toYmd) u.searchParams.set('to', toYmd)
     const res = await fetch(u.toString(), {
       method: 'GET',
       redirect: 'follow',
@@ -212,6 +214,8 @@
 
   /** GAS GET으로 받은 예약 목록 (정규화된 객체 배열) */
   let sheetReservations = []
+  /** GAS에서 이미 받은 날짜 구간 (지난달 1일~예약가능일 + 넘겨 본 달) */
+  let loadedWindows = []
 
   let modalAnchorDate = startOfDay(new Date())
   /** 예약 폼 검증 후 · 비밀번호 확정 전까지 보관 */
@@ -470,11 +474,13 @@
       ) {
         applyConfigObject(boot)
         applyReservationRows(boot.reservations)
+        markDefaultWindowLoaded()
         saveLocalCache()
         return
       }
       if (Array.isArray(boot)) {
         applyReservationRows(boot)
+        markDefaultWindowLoaded()
         saveLocalCache()
         await fetchAppConfig()
         saveLocalCache()
@@ -566,14 +572,91 @@
     return true
   }
 
-  function applyReservationRows(data) {
+  function applyReservationRows(data, merge) {
     if (!Array.isArray(data)) {
-      sheetReservations = []
+      if (!merge) sheetReservations = []
       return
     }
-    sheetReservations = data
+    const next = data
       .map((row, idx) => normalizeReservationRow(row, idx))
       .filter((r) => r && r.date)
+    if (!merge) {
+      sheetReservations = next
+      return
+    }
+    const byId = new Map(sheetReservations.map((r) => [r.id, r]))
+    next.forEach((r) => {
+      byId.set(r.id, r)
+    })
+    sheetReservations = [...byId.values()]
+  }
+
+  function lastMonthFirstKeySeoul() {
+    const t = todayKeySeoul()
+    const y = Number(t.slice(0, 4))
+    let mo = Number(t.slice(5, 7)) - 1
+    let yy = y
+    if (mo < 1) {
+      mo = 12
+      yy -= 1
+    }
+    return `${yy}-${pad2(mo)}-01`
+  }
+
+  function markDefaultWindowLoaded() {
+    loadedWindows = [
+      { from: lastMonthFirstKeySeoul(), to: lastBookableDayKeySeoul() },
+    ]
+  }
+
+  function visibleMonthRange() {
+    const y = state.cursor.getFullYear()
+    const m = state.cursor.getMonth()
+    const from = `${y}-${pad2(m + 1)}-01`
+    const lastD = new Date(y, m + 1, 0).getDate()
+    const to = `${y}-${pad2(m + 1)}-${pad2(lastD)}`
+    return { from, to }
+  }
+
+  function rangeCovered(from, to) {
+    return loadedWindows.some((w) => w.from <= from && w.to >= to)
+  }
+
+  async function fetchReservationRange(from, to) {
+    let data
+    try {
+      data = await gasJsonp({ from, to })
+    } catch (jsonpErr) {
+      console.warn('[GAS] 구간 JSONP 실패 — fetch 재시도', jsonpErr)
+      data = await gasFetchGetReservationRows(from, to)
+    }
+    if (Array.isArray(data)) return data
+    if (data && typeof data === 'object' && Array.isArray(data.reservations)) {
+      return data.reservations
+    }
+    return []
+  }
+
+  async function ensureVisibleMonthLoaded() {
+    const { from, to } = visibleMonthRange()
+    if (rangeCovered(from, to)) return
+    state.listLoading = true
+    render()
+    try {
+      const rows = await fetchReservationRange(from, to)
+      applyReservationRows(rows, true)
+      loadedWindows.push({ from, to })
+      saveLocalCache()
+    } catch (err) {
+      console.warn('[GAS] 해당 달 불러오기 실패', err)
+    } finally {
+      state.listLoading = false
+    }
+  }
+
+  async function refreshVisibleCalendar() {
+    await ensureVisibleMonthLoaded()
+    render()
   }
 
   function saveLocalCache() {
@@ -633,6 +716,7 @@
       }
 
       applyReservationRows(data)
+      markDefaultWindowLoaded()
       saveLocalCache()
       console.log('[GAS] 예약 건수:', sheetReservations.length)
     } catch (err) {
@@ -1264,10 +1348,7 @@
         render()
         updateBodyScrollLock()
         alert('예약이 취소되었습니다.')
-        void fetchSheetReservations().then(() => {
-          saveLocalCache()
-          render()
-        })
+        void fetchSheetReservations().then(() => refreshVisibleCalendar())
         return
       }
       if (text === 'AuthFail') {
@@ -1667,9 +1748,9 @@
           pendingReservation = null
           closePasswordSetModal()
           closeReservationModal()
-          void fetchSheetReservations().then(() => render())
+          void fetchSheetReservations().then(() => refreshVisibleCalendar())
           setTimeout(() => {
-            void fetchSheetReservations().then(() => render())
+            void fetchSheetReservations().then(() => refreshVisibleCalendar())
           }, 2000)
           alert(
             '브라우저에서 서버 응답을 받지 못했습니다. 전송은 시도되었으니 목록을 새로 고칩니다. 반영이 늦으면 잠시 후 다시 확인해 주세요.',
@@ -1705,10 +1786,7 @@
         saveLocalCache()
         render()
         alert(`예약이 저장되었습니다.\n예약번호: ${reservationId}`)
-        void fetchSheetReservations().then(() => {
-          saveLocalCache()
-          render()
-        })
+        void fetchSheetReservations().then(() => refreshVisibleCalendar())
         return
       }
 
@@ -1777,9 +1855,9 @@
         if (isLikelyFetchBlockedError(fetchErr)) {
           gasSubmitViaHtmlForm(GAS_URL, params)
           closeReservationModal()
-          void fetchSheetReservations().then(() => render())
+          void fetchSheetReservations().then(() => refreshVisibleCalendar())
           setTimeout(() => {
-            void fetchSheetReservations().then(() => render())
+            void fetchSheetReservations().then(() => refreshVisibleCalendar())
           }, 2000)
           alert(
             '브라우저에서 서버 응답을 받지 못했습니다. 전송은 시도되었으니 목록을 새로 고칩니다.',
@@ -1806,10 +1884,7 @@
         closeReservationModal()
         render()
         alert('예약이 수정되었습니다.')
-        void fetchSheetReservations().then(() => {
-          saveLocalCache()
-          render()
-        })
+        void fetchSheetReservations().then(() => refreshVisibleCalendar())
         return
       }
 
@@ -2271,15 +2346,15 @@
     next.addEventListener('click', () => navigate(1))
     todayBtn.addEventListener('click', () => {
       state.cursor = startOfDay(new Date())
-      render()
+      void refreshVisibleCalendar()
     })
     btnMonth.addEventListener('click', () => {
       state.view = 'month'
-      render()
+      void refreshVisibleCalendar()
     })
     btnDay.addEventListener('click', () => {
       state.view = 'day'
-      render()
+      void refreshVisibleCalendar()
     })
     btnNew.addEventListener('click', () => {
       const day = startOfDay(state.cursor)
@@ -2316,7 +2391,7 @@
       c.setDate(c.getDate() + delta)
     }
     state.cursor = startOfDay(c)
-    render()
+    void refreshVisibleCalendar()
   }
 
   function monthCells(year, month) {
@@ -2402,7 +2477,7 @@
       cell.addEventListener('click', () => {
         state.cursor = startOfDay(date)
         state.view = 'day'
-        render()
+        void refreshVisibleCalendar()
       })
 
       grid.appendChild(cell)
@@ -2563,6 +2638,6 @@
       state.listLoading = false
     }
     refreshReservationTimeHint()
-    render()
+    await refreshVisibleCalendar()
   })()
 })()

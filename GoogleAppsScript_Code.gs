@@ -525,28 +525,42 @@ function displayDateToYmd_(cellVal, tz) {
   return "";
 }
 
-function getReservationList_(ss) {
+function isYmdParam_(s) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(s || ""));
+}
+
+/** fromYmd~toYmd가 있으면 그 구간, 없으면 지난달 1일~예약 가능 마지막 날 */
+function getReservationList_(ss, fromYmd, toYmd) {
+  var tz = timezoneString_(ss);
+  var cfg = getConfigCached_();
+  var today = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
+  var rangeStart;
+  var last;
+  var cacheKey = CACHE_LIST_KEY_;
+  if (isYmdParam_(fromYmd) && isYmdParam_(toYmd) && fromYmd <= toYmd) {
+    rangeStart = fromYmd;
+    last = toYmd;
+    cacheKey = CACHE_LIST_KEY_ + "_" + rangeStart + "_" + last;
+  } else {
+    var y = Number(today.substring(0, 4));
+    var mo = Number(today.substring(5, 7)) - 1;
+    if (mo < 1) {
+      mo = 12;
+      y -= 1;
+    }
+    rangeStart = y + "-" + ("0" + mo).slice(-2) + "-01";
+    var openDays = Number(cfg.openDays);
+    if (isNaN(openDays) || openDays < 1) openDays = CONFIG_DEFAULTS_.openDays;
+    last = addCalendarDaysYmd_(today, openDays - 1, tz);
+  }
+
   try {
-    var cached = cache_().get(CACHE_LIST_KEY_);
+    var cached = cache_().get(cacheKey);
     if (cached) return JSON.parse(cached);
   } catch (ignore) {}
 
   var sheet = ss.getSheetByName(DB_SHEET_NAME);
   if (!sheet) return [];
-  var tz = timezoneString_(ss);
-  var cfg = getConfigCached_();
-  var today = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
-  /** 지난달 1일 ~ 예약 가능 마지막 날 */
-  var y = Number(today.substring(0, 4));
-  var mo = Number(today.substring(5, 7)) - 1;
-  if (mo < 1) {
-    mo = 12;
-    y -= 1;
-  }
-  var rangeStart = y + "-" + ("0" + mo).slice(-2) + "-01";
-  var openDays = Number(cfg.openDays);
-  if (isNaN(openDays) || openDays < 1) openDays = CONFIG_DEFAULTS_.openDays;
-  var last = addCalendarDaysYmd_(today, openDays - 1, tz);
 
   var data = sheet.getDataRange().getDisplayValues();
   var result = data
@@ -572,7 +586,7 @@ function getReservationList_(ss) {
       };
     });
   try {
-    cache_().put(CACHE_LIST_KEY_, JSON.stringify(result), CACHE_LIST_SEC_);
+    cache_().put(cacheKey, JSON.stringify(result), CACHE_LIST_SEC_);
   } catch (ignore) {}
   return result;
 }
@@ -606,7 +620,7 @@ function doGet(e) {
       )
     );
   }
-  return jsonpOrJson_(getReservationList_(ss), cb);
+  return jsonpOrJson_(getReservationList_(ss, p.from, p.to), cb);
 }
 
 // ==========================================
