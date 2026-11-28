@@ -661,6 +661,41 @@
     render()
   }
 
+  /** 저장·수정 후 그 날짜의 일 보기로 옮기고 시작 시각이 가운데 오게 스크롤 */
+  async function showSavedReservation(dateIso, startHHmm, place) {
+    state.view = 'day'
+    if (dateIso) state.cursor = dateFromYmd(dateIso)
+    if (place && PLACES.includes(place)) {
+      state.selectedPlace = place
+      if (selectPlace) selectPlace.value = place
+    }
+    await refreshVisibleCalendar()
+    scrollDayViewToStart(startHHmm)
+  }
+
+  function scrollDayViewToStart(startHHmm) {
+    const scroll = document.querySelector('.cal__day-scroll')
+    if (!scroll) return
+    const startM = parseTimeToMinutes(normalizeTimeStr(startHHmm))
+    if (Number.isNaN(startM)) return
+    const slots = [...scroll.querySelectorAll('.cal__day-hour-empty')]
+    let target = null
+    slots.forEach((el) => {
+      const sm = Number(el.dataset.startMin)
+      if (!Number.isNaN(sm) && sm <= startM) target = el
+    })
+    if (!target) target = slots[0]
+    if (!target) return
+    const slotRect = target.getBoundingClientRect()
+    const scrollRect = scroll.getBoundingClientRect()
+    const next =
+      scroll.scrollTop +
+      (slotRect.top - scrollRect.top) -
+      scroll.clientHeight / 2 +
+      slotRect.height / 2
+    scroll.scrollTop = Math.max(0, next)
+  }
+
   function saveLocalCache() {
     try {
       localStorage.setItem(
@@ -1806,14 +1841,15 @@
       } catch (fetchErr) {
         console.error(fetchErr)
         if (isLikelyFetchBlockedError(fetchErr)) {
+          const sent = pendingReservation
           gasSubmitViaHtmlForm(GAS_URL, params)
           pendingReservation = null
           closePasswordSetModal()
           closeReservationModal()
-          void fetchSheetReservations().then(() => refreshVisibleCalendar())
-          setTimeout(() => {
-            void fetchSheetReservations().then(() => refreshVisibleCalendar())
-          }, 2000)
+          void showSavedReservation(dateIso, sent?.시작시간, sent?.장소)
+          void fetchSheetReservations().then(() =>
+            showSavedReservation(dateIso, sent?.시작시간, sent?.장소),
+          )
           alert(
             '브라우저에서 서버 응답을 받지 못했습니다. 전송은 시도되었으니 목록을 새로 고칩니다. 반영이 늦으면 잠시 후 다시 확인해 주세요.',
           )
@@ -1846,9 +1882,11 @@
           nameMasked: saved.예약자,
         })
         saveLocalCache()
-        render()
+        await showSavedReservation(dateIso, saved.시작시간, saved.장소)
         alert(`예약이 저장되었습니다.\n예약번호: ${reservationId}`)
-        void fetchSheetReservations().then(() => refreshVisibleCalendar())
+        void fetchSheetReservations().then(() =>
+          showSavedReservation(dateIso, saved.시작시간, saved.장소),
+        )
         return
       }
 
@@ -1917,12 +1955,14 @@
       } catch (fetchErr) {
         console.error(fetchErr)
         if (isLikelyFetchBlockedError(fetchErr)) {
+          const sentDate = dotDateToISO(inputDate.value)
+          const sentPlace = selectPlace ? selectPlace.value : ''
           gasSubmitViaHtmlForm(GAS_URL, params)
           closeReservationModal()
-          void fetchSheetReservations().then(() => refreshVisibleCalendar())
-          setTimeout(() => {
-            void fetchSheetReservations().then(() => refreshVisibleCalendar())
-          }, 2000)
+          void showSavedReservation(sentDate, ts, sentPlace)
+          void fetchSheetReservations().then(() =>
+            showSavedReservation(sentDate, ts, sentPlace),
+          )
           alert(
             '브라우저에서 서버 응답을 받지 못했습니다. 전송은 시도되었으니 목록을 새로 고칩니다.',
           )
@@ -1946,11 +1986,15 @@
             nameMasked: inputName.value.trim() || row.nameMasked,
           }
         })
+        const savedDate = dotDateToISO(inputDate.value)
+        const savedPlace = selectPlace ? selectPlace.value : ''
         saveLocalCache()
         closeReservationModal()
-        render()
+        await showSavedReservation(savedDate, ts, savedPlace)
         alert('예약이 수정되었습니다.')
-        void fetchSheetReservations().then(() => refreshVisibleCalendar())
+        void fetchSheetReservations().then(() =>
+          showSavedReservation(savedDate, ts, savedPlace),
+        )
         return
       }
 
