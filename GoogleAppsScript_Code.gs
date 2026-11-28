@@ -368,12 +368,14 @@ function doPost(e) {
           )
         );
       }
+      var dateToWrite = String(params.date || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateToWrite)) dateToWrite = dateParam;
 
       var isConflictUpdate = data.slice(1).some(function (row) {
         if (String(row[11]) === "Y") return false;
         if (String(row[0]) == params.id) return false;
         if (String(row[1]).trim() !== placeLocked) return false;
-        if (!reservationDateMatches_(row[2], dateParam, tz)) return false;
+        if (!reservationDateMatches_(row[2], dateToWrite, tz)) return false;
         var exStartMin = reservationTimeToMinutes_(row[3], tz);
         var exEndMin = reservationTimeToMinutes_(row[4], tz);
         if (isNaN(exStartMin) || isNaN(exEndMin) || exEndMin <= exStartMin)
@@ -395,8 +397,9 @@ function doPost(e) {
 
       var formattedPhoneUp = formatReservationPhone_(params.phone);
       var sheetRow = rowIdx + 1;
-      sheet.getRange(sheetRow, 4, 1, 6).setValues([
+      sheet.getRange(sheetRow, 3, 1, 7).setValues([
         [
+          dateToWrite,
           startToWrite,
           params.endTime,
           params.name,

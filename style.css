@@ -254,14 +254,23 @@ body {
 }
 
 @media (max-width: 520px) {
-  .cal__title {
+  .cal__toolbar-left,
+  .cal__toolbar-right {
+    order: 1;
+  }
+
+  .cal__sync {
     order: 2;
+  }
+
+  .cal__title {
+    order: 3;
     flex-basis: 100%;
   }
 
   .cal__toolbar-place {
     flex-basis: 100%;
-    order: 3;
+    order: 4;
     justify-content: flex-start;
   }
 }
@@ -601,10 +610,15 @@ body {
 }
 
 .cal__sync {
+  flex: 1 0 100%;
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-tertiary);
   white-space: nowrap;
+}
+
+.cal__sync[hidden] {
+  display: none;
 }
 
 .cal__day-hint {

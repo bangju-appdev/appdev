@@ -15,7 +15,7 @@
       href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="style.css?v=2.2" />
+    <link rel="stylesheet" href="style.css?v=2.3" />
   </head>
   <body>
     <div class="app">
@@ -76,13 +76,11 @@
             <label class="modal__row-label" for="reservation-date">일자</label>
             <div class="modal__row-control">
               <input
-                class="modal__input modal__input--readonly"
-                type="text"
+                class="modal__input"
+                type="date"
                 id="reservation-date"
                 name="date"
-                readonly
-                tabindex="-1"
-                aria-live="polite"
+                required
               />
             </div>
           </div>
@@ -409,6 +407,6 @@
       </div>
     </div>
 
-    <script src="script.js?v=2.4" defer></script>
+    <script src="script.js?v=2.5" defer></script>
   </body>
 </html>

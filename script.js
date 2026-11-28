@@ -282,9 +282,11 @@
     }
   }
 
-  /** '2026.04.11' → '2026-04-11' (GAS params.date) */
+  /** '2026.04.11' 또는 '2026-04-11' → '2026-04-11' (GAS params.date) */
   function dotDateToISO(dot) {
-    const m = String(dot).match(/^(\d{4})\.(\d{2})\.(\d{2})$/)
+    const s = String(dot ?? '').trim()
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s
+    const m = s.match(/^(\d{4})\.(\d{2})\.(\d{2})$/)
     if (!m) return ''
     return `${m[1]}-${m[2]}-${m[3]}`
   }
@@ -801,6 +803,25 @@
     return isYmdInBookableWindow(dateKeyFromDate(dateObj))
   }
 
+  /**
+   * 예약 화면 기본 일자.
+   * 보고 있는 날이 과거면 오늘, 예약 가능 기간이면 그 날, 너무 먼 미래면 마지막 날.
+   */
+  function bookableDefaultDate(viewedDate) {
+    const key = dateKeyFromDate(startOfDay(viewedDate))
+    const today = todayKeySeoul()
+    const last = lastBookableDayKeySeoul()
+    if (key < today) return dateFromYmd(today)
+    if (key > last) return dateFromYmd(last)
+    return startOfDay(viewedDate)
+  }
+
+  function syncReservationDateBounds() {
+    if (!inputDate || inputDate.type !== 'date') return
+    inputDate.min = todayKeySeoul()
+    inputDate.max = lastBookableDayKeySeoul()
+  }
+
   function currentTotalMinutesSeoul(now) {
     const d = now instanceof Date ? now : new Date()
     try {
@@ -1261,7 +1282,7 @@
   }
 
   /**
-   * 장소·일자는 고정. 시작·종료·예약자·소속·연락처·목적 수정 가능.
+   * 장소는 고정. 일자·시작·종료·예약자·소속·연락처·목적 수정 가능.
    * @param {string} plainPassword
    * @param {{ name?: string, phone?: string, purpose?: string, group?: string }} detailJson
    */
@@ -1295,7 +1316,8 @@
     selectPlace.disabled = true
 
     modalAnchorDate = dateFromYmd(r.date)
-    inputDate.value = formatDateDot(modalAnchorDate)
+    syncReservationDateBounds()
+    inputDate.value = dateKeyFromDate(modalAnchorDate)
 
     const startStr = normalizeTimeStr(r.start)
     fillReservationStartSelect(startStr, false)
@@ -1644,7 +1666,8 @@
 
     const opt = opts || {}
     modalAnchorDate = startOfDay(date)
-    inputDate.value = formatDateDot(modalAnchorDate)
+    syncReservationDateBounds()
+    inputDate.value = dateKeyFromDate(modalAnchorDate)
 
     const dayKeyModal = dateKeyFromDate(modalAnchorDate)
     if (!isYmdInBookableWindow(dayKeyModal)) {
@@ -1880,6 +1903,7 @@
       params.set('mode', 'update')
       params.set('id', ctx.id)
       params.set('password', ctx.password)
+      params.set('date', dotDateToISO(inputDate.value))
       params.set('startTime', ts)
       params.set('endTime', te)
       params.set('name', inputName.value.trim())
@@ -1916,6 +1940,7 @@
           if (row.id !== id) return row
           return {
             ...row,
+            date: dotDateToISO(inputDate.value) || row.date,
             start: ts,
             end: te,
             nameMasked: inputName.value.trim() || row.nameMasked,
@@ -2076,6 +2101,15 @@
     inputTimeStart.addEventListener('change', () => {
       fillReservationEndSelect()
     })
+    inputDate.addEventListener('change', () => {
+      const iso = dotDateToISO(inputDate.value)
+      if (!iso || !isYmdInBookableWindow(iso)) return
+      modalAnchorDate = dateFromYmd(iso)
+      const keepStart = inputTimeStart.value
+      const keepEnd = inputTimeEnd.value
+      fillReservationStartSelect(keepStart, false)
+      fillReservationEndSelect(keepEnd)
+    })
     form.addEventListener('submit', (e) => {
       e.preventDefault()
       let ts = String(inputTimeStart.value || '').trim()
@@ -2140,10 +2174,20 @@
 
       if (reservationFormMode === 'edit') {
         const isoEdit = dotDateToISO(inputDate.value)
+        const originalIso = detailReservationSelected
+          ? reservationDateKeyForCompare(detailReservationSelected.date)
+          : ''
         if (!isoEdit) {
           alert('일자 형식이 올바르지 않습니다.')
           return
         }
+        if (isoEdit !== originalIso && !isYmdInBookableWindow(isoEdit)) {
+          alert(
+            `예약 가능 기간이 아닙니다. 오늘부터 ${BOOKING_WINDOW_INCLUSIVE_DAYS}일 이내만 선택해 주세요.`,
+          )
+          return
+        }
+        modalAnchorDate = dateFromYmd(isoEdit)
         disableReservationSubmit()
         void submitReservationUpdate(ts, te)
         return
@@ -2399,9 +2443,9 @@
     sync.className = 'cal__sync'
     sync.hidden = !state.listLoading
     sync.textContent = '불러오는 중'
-    right.append(btnMonth, btnDay, btnNew, sync)
+    right.append(btnMonth, btnDay, btnNew)
 
-    bar.append(left, title, placeWrap, right)
+    bar.append(left, title, placeWrap, right, sync)
 
     prev.addEventListener('click', () => navigate(-1))
     next.addEventListener('click', () => navigate(1))
@@ -2418,7 +2462,8 @@
       void refreshVisibleCalendar()
     })
     btnNew.addEventListener('click', () => {
-      const day = startOfDay(state.cursor)
+      const day = bookableDefaultDate(state.cursor)
+      state.cursor = day
       if (state.view !== 'day') {
         state.view = 'day'
         render()
@@ -2615,17 +2660,28 @@
         blocked ? `${label} 예약 불가` : `${label} 새 예약`,
       )
       slot.addEventListener('click', () => {
-        const ck = getSlotBookingAvailability(curDay, m)
-        if (!ck.ok) {
+        const day = bookableDefaultDate(curDay)
+        let startM = m
+        const slotOk = getSlotBookingAvailability(day, m)
+        if (!slotOk.ok) {
+          if (dateKeyFromDate(day) === dateKeyFromDate(curDay)) {
+            alert(
+              slotOk.reason === 'future'
+                ? `예약은 오늘부터 ${BOOKING_WINDOW_INCLUSIVE_DAYS}일 이내만 가능합니다.`
+                : '이미 지난 일자·시간에는 예약할 수 없습니다.',
+            )
+            return
+          }
+          startM = nextAvailableStartMin(day)
+        }
+        if (startM == null) {
           alert(
-            ck.reason === 'future'
-              ? `예약은 오늘부터 ${BOOKING_WINDOW_INCLUSIVE_DAYS}일 이내만 가능합니다.`
-              : '이미 지난 일자·시간에는 예약할 수 없습니다.',
+            `예약은 오늘부터 ${BOOKING_WINDOW_INCLUSIVE_DAYS}일 이내만 가능합니다.`,
           )
           return
         }
-        state.cursor = startOfDay(state.cursor)
-        openReservationModal(state.cursor, { startTotalMin: m })
+        state.cursor = day
+        openReservationModal(day, { startTotalMin: startM })
       })
       hoursBg.appendChild(slot)
     }
