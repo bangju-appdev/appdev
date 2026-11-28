@@ -2544,6 +2544,73 @@
     void refreshVisibleCalendar()
   }
 
+  /**
+   * 손가락 가로 밀기만 이전/다음과 같게 한다.
+   * 마우스는 화살표 버튼만 쓰고, 세로 스크롤·칸 탭은 그대로 둔다.
+   */
+  function bindCalendarSwipe() {
+    if (!root) return
+    const minX = 50
+    let startX = 0
+    let startY = 0
+    let tracking = false
+    let suppressClick = false
+
+    root.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length !== 1) {
+          tracking = false
+          return
+        }
+        const el = e.target
+        if (
+          el &&
+          el.closest &&
+          el.closest('.cal__toolbar, select, input, textarea, a')
+        ) {
+          tracking = false
+          return
+        }
+        startX = e.touches[0].clientX
+        startY = e.touches[0].clientY
+        tracking = true
+      },
+      { passive: true },
+    )
+
+    root.addEventListener(
+      'touchend',
+      (e) => {
+        if (!tracking) return
+        tracking = false
+        const touch = e.changedTouches && e.changedTouches[0]
+        if (!touch) return
+        const dx = touch.clientX - startX
+        const dy = touch.clientY - startY
+        if (Math.abs(dx) < minX || Math.abs(dx) < Math.abs(dy) * 2) return
+        suppressClick = true
+        navigate(dx > 0 ? -1 : 1)
+      },
+      { passive: true },
+    )
+
+    root.addEventListener('touchcancel', () => {
+      tracking = false
+    })
+
+    root.addEventListener(
+      'click',
+      (e) => {
+        if (!suppressClick) return
+        suppressClick = false
+        e.preventDefault()
+        e.stopPropagation()
+      },
+      true,
+    )
+  }
+
   function monthCells(year, month) {
     const pad = new Date(year, month, 1).getDay()
     const cells = []
@@ -2788,6 +2855,7 @@
   }
 
   void (async function init() {
+    bindCalendarSwipe()
     loadLocalCache()
     refreshReservationTimeHint()
     render()
