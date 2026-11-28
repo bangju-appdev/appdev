@@ -7,7 +7,7 @@ var DB_SHEET_NAME = "Reserve_DB"; // 시트 탭 이름 확인
  */
 var CONFIG_SHEET_NAME = "Config";
 
-var CACHE_LIST_KEY_ = "rr_list_v1";
+var CACHE_LIST_KEY_ = "rr_list_v2";
 var CACHE_CFG_KEY_ = "rr_cfg_v1";
 var CACHE_LIST_SEC_ = 30;
 var CACHE_CFG_SEC_ = 300;
@@ -536,7 +536,8 @@ function getReservationList_(ss) {
   var tz = timezoneString_(ss);
   var cfg = getConfigCached_();
   var today = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
-  var monthStart = today.substring(0, 8) + "01";
+  /** 올해 1월 1일 ~ 예약 가능 마지막 날 (지난 해 이전은 안 보냄) */
+  var rangeStart = today.substring(0, 4) + "-01-01";
   var openDays = Number(cfg.openDays);
   if (isNaN(openDays) || openDays < 1) openDays = CONFIG_DEFAULTS_.openDays;
   var last = addCalendarDaysYmd_(today, openDays - 1, tz);
@@ -548,7 +549,7 @@ function getReservationList_(ss) {
       if (String(row[11]) === "Y") return false;
       var ymd = displayDateToYmd_(row[2], tz);
       if (!ymd) return false;
-      return ymd >= monthStart && ymd <= last;
+      return ymd >= rangeStart && ymd <= last;
     })
     .map(function (row) {
       var rawName = row[5] != null ? String(row[5]) : "";
