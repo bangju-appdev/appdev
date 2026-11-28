@@ -1161,7 +1161,9 @@ body {
 
 .modal__textarea {
   resize: vertical;
-  min-height: 5.5rem;
+  min-height: 3.5rem;
+  max-height: 9rem;
+  overflow-y: auto;
   line-height: 1.5;
 }
 
@@ -1410,7 +1412,8 @@ body {
   }
 
   .modal__textarea {
-    min-height: 6.75rem;
+    min-height: 3.5rem;
+    max-height: 9rem;
     line-height: 1.55;
   }
 
